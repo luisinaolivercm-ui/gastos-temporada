@@ -6,6 +6,12 @@
 <title>Park City · Mis gastos</title>
 <meta name="claude:search" content="Cuaderno personal de gastos de temporada de esquí, en español y dólares. Se anotan gastos por categoría (alquiler, supermercado, transporte, salidas, montaña, shopping, comida), ganancias y deudas que se deben, con resumen por mes. Los datos se guardan solo en el navegador de cada persona. Parecido a una app de presupuesto o libreta de gastos.">
 <meta name="theme-color" content="#a8dcc7">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Park City">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bowlby+One&family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -178,6 +184,19 @@ function load(){
 }
 function save(){
   try{localStorage.setItem(KEY,JSON.stringify(S.data));}catch(e){storageOk=false;render();}
+  idbPut(S.data);
+}
+/* Copia de seguridad en IndexedDB: si el celular borra uno de los dos lugares, se recupera del otro */
+function idb(){return new Promise(function(res,rej){try{var r=indexedDB.open("parkcity",1);r.onupgradeneeded=function(){r.result.createObjectStore("kv");};r.onsuccess=function(){res(r.result);};r.onerror=function(){rej(r.error);};}catch(e){rej(e);}});}
+function idbPut(d){idb().then(function(db){db.transaction("kv","readwrite").objectStore("kv").put(JSON.stringify(d),"data");}).catch(function(){});}
+function idbGet(){return idb().then(function(db){return new Promise(function(res){var q=db.transaction("kv").objectStore("kv").get("data");q.onsuccess=function(){res(q.result);};q.onerror=function(){res(null);};});}).catch(function(){return null;});}
+function count(d){return d.expenses.length+d.income.length+d.debts.length;}
+var BK="parkcity-last-backup";
+function markBackup(){try{localStorage.setItem(BK,String(Date.now()));}catch(e){}}
+function needBackup(){
+  if(!count(S.data))return false;
+  var last=0;try{last=+localStorage.getItem(BK)||0;}catch(e){}
+  return !last||Date.now()-last>7*864e5;
 }
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7);}
 function isDate(s){return typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s);}
@@ -238,7 +257,7 @@ function empty(e,t){return '<div class="empty"><div class="e">'+e+'</div>'+t+'</
 
 function viewInicio(){
   var ex=monthExp(),inc=monthInc(),te=sum(ex),ti=sum(inc),bal=ti-te;
-  var h=storageWarn()+monthbar();
+  var h=storageWarn()+(needBackup()?'<button class="warn" data-a="go" data-v="mas" style="width:100%;text-align:left">💾 Hacé un respaldo de tus datos (tocá acá). Así no los perdés si el celular los borra.</button>':'')+monthbar();
   h+='<div class="card balance"><div class="lbl">Balance del mes</div><div class="big '+(bal<0?"neg":"pos")+'">'+(bal<0?"−":"")+money(Math.abs(bal))+'</div>'+
      '<div class="split"><div class="in"><small>Ganancias</small><b class="pos">'+money(ti)+'</b></div><div class="out"><small>Gastos</small><b class="neg">'+money(te)+'</b></div></div></div>';
   var by=CATS.map(function(c){return {c:c,t:sum(ex.filter(function(x){return x.cat===c.id;}))};}).filter(function(x){return x.t>0;}).sort(function(a,b){return b.t-a.t;});
@@ -478,10 +497,10 @@ document.addEventListener("click",function(e){
   else if(a==="pay"){S.data.debts.forEach(function(x){if(x.id===el.dataset.id){x.paid=true;x.paidDate=todayStr();}});save();render();toast("Deuda marcada como pagada");}
   else if(a==="reopen"){S.data.debts.forEach(function(x){if(x.id===el.dataset.id){x.paid=false;x.paidDate="";}});save();render();}
   else if(a==="togglepaid"){S.showPaid=!S.showPaid;render();}
-  else if(a==="copy"){copyText(document.getElementById("exp").value);}
-  else if(a==="copytable"){copyText(tableTsv());}
-  else if(a==="dlcsv"){download("gastos-park-city-"+todayStr()+".csv","text/csv;charset=utf-8","﻿"+[HEAD].concat(buildRows()).map(function(r){return r.map(csvCell).join(",");}).join("\r\n"));}
-  else if(a==="dljson"){download("respaldo-park-city-"+todayStr()+".json","application/json",JSON.stringify(S.data));}
+  else if(a==="copy"){copyText(document.getElementById("exp").value);markBackup();}
+  else if(a==="copytable"){copyText(tableTsv());markBackup();}
+  else if(a==="dlcsv"){markBackup();download("gastos-park-city-"+todayStr()+".csv","text/csv;charset=utf-8","﻿"+[HEAD].concat(buildRows()).map(function(r){return r.map(csvCell).join(",");}).join("\r\n"));}
+  else if(a==="dljson"){markBackup();download("respaldo-park-city-"+todayStr()+".json","application/json",JSON.stringify(S.data));}
   else if(a==="import"){doImport();}
   else if(a==="importyes"){S.data=pending;pending=null;save();closeModal();render();toast("Respaldo importado");}
   else if(a==="wipe"){confirmBox("¿Borrar TODOS tus datos? No se puede deshacer.","wipeyes","Borrar todo");}
@@ -499,13 +518,22 @@ document.addEventListener("keydown",function(e){
 
 render();
 
+/* Pedir almacenamiento persistente y recuperar datos si uno de los dos lugares se vació */
+try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}catch(e){}
+idbGet().then(function(raw){
+  var d=null;try{d=raw?sanitize(JSON.parse(raw)):null;}catch(e){}
+  if(d&&count(d)>count(S.data)){
+    S.data=d;try{localStorage.setItem(KEY,JSON.stringify(d));}catch(e){}
+    render();toast("Recuperamos tus datos");
+  }else if(count(S.data)>0)idbPut(S.data);
+});
+
 /* Modo app instalable: solo cuando se abre como sitio propio (http/https), no dentro de otra página */
 if(CAN_DL&&/^https?:$/.test(location.protocol)){
   [["manifest","manifest.webmanifest"],["apple-touch-icon","icon-180.png"]].forEach(function(p){
+    if(document.querySelector('link[rel="'+p[0]+'"]'))return;
     var l=document.createElement("link");l.rel=p[0];l.href=p[1];document.head.appendChild(l);
   });
-  var m=document.createElement("meta");m.name="apple-mobile-web-app-capable";m.content="yes";document.head.appendChild(m);
-  m=document.createElement("meta");m.name="apple-mobile-web-app-title";m.content="Park City";document.head.appendChild(m);
   if("serviceWorker" in navigator){try{navigator.serviceWorker.register("sw.js").catch(function(){});}catch(e){}}
 }
 })();
